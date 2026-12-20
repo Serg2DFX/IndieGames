@@ -1,0 +1,1337 @@
+<!DOCTYPE html>
+<!--
+  Снежные пятнашки / Snow Tag — зимние догонялки
+
+  Copyright (C) 2026 Serg2DFX
+
+  This program is free software: you can redistribute it and/or modify
+  it under the terms of the GNU Affero General Public License as published by
+  the Free Software Foundation, either version 3 of the License, or
+  (at your option) any later version.
+
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+  GNU Affero General Public License for more details.
+
+  You should have received a copy of the GNU Affero General Public License
+  along with this program. If not, see https://www.gnu.org/licenses/ .
+-->
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Снежные пятнашки — зимние догонялки</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body {
+    min-height: 100vh;
+    background: radial-gradient(1200px 800px at 50% -10%, #16283f, #0a1526 62%, #060d1c);
+    color: #dfe9f8;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+    display: flex; flex-direction: column; align-items: center;
+    padding: clamp(10px, 3vw, 26px); gap: 10px;
+  }
+  h1 { font-size: clamp(1.15rem, 4.5vw, 1.8rem); margin: .15em 0 0; letter-spacing: .04em; }
+  .sub { color: #8fb0d8; font-size: clamp(.72rem, 2.8vw, .92rem); margin: 0; }
+  .frame { position: relative; width: min(96vw, 880px); }
+  canvas#cv {
+    display: block; width: 100%; height: auto;
+    image-rendering: pixelated; image-rendering: crisp-edges;
+    border-radius: 12px; background: #0d1830;
+    box-shadow: 0 10px 40px rgba(0,0,0,.45);
+    touch-action: manipulation;
+  }
+  .kbd-hint, .note { color: #7d9cc4; font-size: clamp(.68rem, 2.6vw, .85rem); margin: 0; text-align: center; max-width: min(96vw, 880px); }
+  .kbd-hint b, .note b { color: #b9d2f2; font-weight: 600; }
+  /* Сенсорный джойстик — только для тач-устройств */
+  .pad { display: none; grid-template-columns: repeat(3, 64px); grid-template-rows: repeat(3, 56px); gap: 8px; margin-top: 4px; }
+  .pad button {
+    font: 700 22px/1 system-ui, sans-serif; color: #dfe9f8;
+    background: #16283f; border: 1px solid #35507a; border-radius: 12px;
+    touch-action: none; user-select: none; -webkit-user-select: none;
+  }
+  .pad button:active { background: #23406b; }
+  .pad .b-up { grid-column: 2; grid-row: 1; }
+  .pad .b-left { grid-column: 1; grid-row: 2; }
+  .pad .b-down { grid-column: 2; grid-row: 2; }
+  .pad .b-right { grid-column: 3; grid-row: 2; }
+  .pad .b-throw { grid-column: 2; grid-row: 3; font-size: 20px; }
+  @media (pointer: coarse) {
+    .pad { display: grid; }
+    .kbd-hint { display: none; }
+  }
+</style>
+</head>
+<body>
+<h1>Снежные пятнашки</h1>
+<p class="sub">зимние догонялки</p>
+<div class="frame"><canvas id="cv" width="320" height="180" tabindex="0" aria-label="Игровое поле"></canvas></div>
+<div class="pad" id="pad">
+  <button class="b-up" data-k="u" aria-label="Вверх">▲</button>
+  <button class="b-left" data-k="l" aria-label="Влево">◀</button>
+  <button class="b-down" data-k="d" aria-label="Вниз">▼</button>
+  <button class="b-right" data-k="r" aria-label="Вправо">▶</button>
+  <button class="b-throw" data-k="t" aria-label="Бросить снежок">❄</button>
+</div>
+<p class="kbd-hint"><b>Стрелки / WASD</b> — бег · <b>Пробел</b> — снежок (когда не водишь) · <b>Enter</b> — старт · <b>P</b> — пауза · <b>M</b> — звук · <b>R</b> — заново · скорость игры — кнопки <b>0.5X / 1X / 2X</b> в меню · если клавиши не реагируют, кликни по игровому полю</p>
+<p class="note">© 2026 Serg2DFX</p>
+<script>
+"use strict";
+// ============================================================
+//  СНЕЖНЫЕ ПЯТНАШКИ — зимние догонялки. Один файл, ноль зависимостей.
+//  Механика классических пятнашек (народная игра, общественное достояние):
+//  водящий догоняет, запятнал — тот сам становится водящим.
+// ============================================================
+
+var W = 320, H = 180;                 // логическое разрешение (пиксель-арт)
+var FIELD = { x: 8, y: 22, w: 304, h: 150 };
+var MINX = 15, MINY = 29, MAXX = 305, MAXY = 165;   // границы для существ
+var cvs = document.getElementById("cv");
+var ctx = cvs.getContext("2d");
+ctx.imageSmoothingEnabled = false;
+
+// ---------- утилиты ----------
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    var t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+function dist2(ax, ay, bx, by) { var dx = ax - bx, dy = ay - by; return dx * dx + dy * dy; }
+
+// ---------- пиксельный шрифт 4x5 (латиница + кириллица) ----------
+var FONT = {
+  "0":[6,9,9,9,6],"1":[2,6,2,2,7],"2":[6,9,2,4,15],"3":[14,1,6,1,14],
+  "4":[2,6,10,15,2],"5":[15,8,14,1,14],"6":[6,8,14,9,6],"7":[15,1,2,4,4],
+  "8":[6,9,6,9,6],"9":[6,9,7,1,6],
+  "А":[6,9,15,9,9],"Б":[14,8,14,9,14],"В":[14,9,14,9,14],"Г":[15,8,8,8,8],
+  "Д":[7,9,9,9,15],"Е":[15,8,14,8,15],"Ж":[9,6,15,6,9],"З":[14,1,6,1,14],
+  "И":[9,11,13,9,9],"Й":[9,11,13,9,9],"К":[9,10,12,10,9],"Л":[3,5,9,9,9],
+  "М":[9,15,15,9,9],"Н":[9,9,15,9,9],"О":[6,9,9,9,6],"П":[15,9,9,9,9],
+  "Р":[14,9,14,8,8],"С":[7,8,8,8,7],"Т":[15,6,6,6,6],"У":[9,9,6,2,2],
+  "Ф":[6,9,15,9,6],"Х":[9,6,6,6,9],"Ц":[9,9,9,9,15],"Ч":[9,9,15,1,1],
+  "Ш":[11,11,11,11,15],"Щ":[11,11,11,11,15],"Ъ":[12,4,4,4,15],"Ы":[9,9,15,9,15],
+  "Ь":[8,8,14,9,14],"Э":[7,1,13,1,7],"Ю":[13,13,15,13,13],"Я":[7,1,7,5,9],
+  "Ё":[15,8,14,8,15],
+  "A":[6,9,15,9,9],"D":[14,9,9,9,14],"E":[15,8,14,8,15],"M":[9,15,15,9,9],
+  "N":[9,13,11,9,9],"P":[14,9,14,8,8],"R":[14,9,14,10,9],"S":[7,8,14,1,14],
+  "T":[15,6,6,6,6],"W":[9,9,9,15,6],"X":[9,9,6,9,9],
+  "B":[14,9,14,9,14],"C":[7,8,8,8,7],"F":[15,8,14,8,8],"G":[7,8,11,9,7],
+  "H":[9,9,15,9,9],"I":[7,2,2,2,7],"J":[1,1,1,9,6],"K":[9,10,12,10,9],
+  "L":[8,8,8,8,15],"O":[6,9,9,9,6],"Q":[6,9,9,11,7],"U":[9,9,9,9,6],
+  "V":[9,9,9,6,2],"Y":[9,9,6,2,2],"Z":[15,2,4,8,15],
+  "(":[2,4,4,4,2],")":[8,4,4,4,8],"%":[12,1,2,4,9],
+  ":":[0,4,0,4,0],"!":[4,4,4,0,4],"+":[0,4,15,4,0],"-":[0,0,15,0,0],
+  ".":[0,0,0,0,4],",":[0,0,0,4,8],"/":[1,2,2,4,8],"?":[14,1,6,0,4],
+  " ": [0,0,0,0,0]
+};
+function drawText(g, str, x, y, color, scale, align) {
+  scale = scale || 1; align = align || 0;
+  str = String(str).toUpperCase();
+  var adv = 5 * scale, w = str.length * adv - scale;
+  if (align === 1) x -= Math.floor(w / 2);
+  else if (align === 2) x -= w;
+  g.fillStyle = color;
+  for (var i = 0; i < str.length; i++) {
+    var gl = FONT[str[i]];
+    if (gl) {
+      for (var r = 0; r < 5; r++) {
+        var b = gl[r];
+        for (var c = 0; c < 4; c++) {
+          if (b & (8 >> c)) g.fillRect(x + c * scale, y + r * scale, scale, scale);
+        }
+      }
+      if (str[i] === "Ё" || str[i] === "Й") { // точки над буквой
+        g.fillRect(x, y - 2 * scale, scale, scale);
+        g.fillRect(x + 2 * scale, y - 2 * scale, scale, scale);
+      }
+    }
+    x += adv;
+  }
+  return w;
+}
+function drawTextO(g, str, x, y, color, scale, align) { // с обводкой
+  var d = scale || 1;
+  drawText(g, str, x - d, y, "#0a1220", scale, align);
+  drawText(g, str, x + d, y, "#0a1220", scale, align);
+  drawText(g, str, x, y - d, "#0a1220", scale, align);
+  drawText(g, str, x, y + d, "#0a1220", scale, align);
+  return drawText(g, str, x, y, color, scale, align);
+}
+function drawChip(str, x, y, color, scale, align) { // текст на тёмной плашке — читается на снегу
+  scale = scale || 1; align = align || 0;
+  str = String(str).toUpperCase();
+  var w = str.length * 5 * scale - scale;
+  var left = x - (align === 1 ? Math.floor(w / 2) : (align === 2 ? w : 0));
+  ctx.fillStyle = "rgba(9,17,32,0.72)";
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(left - 3, y - 3, w + 6, 5 * scale + 6, 3);
+  else ctx.rect(left - 3, y - 3, w + 6, 5 * scale + 6);
+  ctx.fill();
+  drawText(ctx, str, x, y, color, scale, align);
+}
+</script>
+<script>
+// ---------- фабрика спрайтов ----------
+function makeSprite(rows, pal, flip) {
+  var w = rows[0].length, h = rows.length;
+  var c = document.createElement("canvas");
+  c.width = w; c.height = h;
+  var g = c.getContext("2d");
+  for (var y = 0; y < h; y++) {
+    var row = rows[y];
+    for (var x = 0; x < row.length; x++) {
+      var col = pal[row[x]];
+      if (col) { g.fillStyle = col; g.fillRect(flip ? w - 1 - x : x, y, 1, 1); }
+    }
+  }
+  return c;
+}
+// шаблон ребёнка 12x14: шапка, лицо, шарф, пальто, ботинки
+function kidRows(view, legFrame) {
+  var rows = [
+    "....HHHH....",
+    "...HHHHHH...",
+    "..HHHHHHHH..",
+    "..hhhhhhhh.."
+  ];
+  if (view === "back") rows.push("...HHHHHH...", "...hHHHHh...", "....HHHH....");
+  else if (view === "side") rows.push("....FFFFF...", "....FFeFF...", ".....FFF....");
+  else rows.push("...FFFFFF...", "...FeFFeF...", "....FFFF....");
+  rows.push("..SSSSSSSS..", ".CCCCCCCCCC.", ".CCCCCCCCCC.",
+            "..CCCCCCCC..", "..cccccccc..");
+  rows.push(legFrame ? "..cc....cc.." : "...cc..cc...",
+            legFrame ? "..BB....BB.." : "...BB..BB...");
+  return rows;
+}
+function kidPal(p) {
+  return { H: p.hat, h: p.hatD, F: "#ffd9a6", e: "#3a2b20", S: p.hat,
+           C: p.coat, c: p.coatD, B: "#4a382c" };
+}
+function buildKid(p) {
+  var pal = kidPal(p);
+  var s = {};
+  ["front", "back", "side"].forEach(function (v) {
+    s[v] = [makeSprite(kidRows(v, 0), pal, false), makeSprite(kidRows(v, 1), pal, false)];
+  });
+  s.sideL = [makeSprite(kidRows("side", 0), pal, true), makeSprite(kidRows("side", 1), pal, true)];
+  return s;
+}
+// ёлка 13x17
+var TREE_ROWS = [
+  "......g......",
+  ".....gGg.....",
+  "....gGGGg....",
+  "...gGGGGGg...",
+  "..gGGWGGGGg..",
+  "...gGGGGGg...",
+  "..gGWGGGGGg..",
+  ".gGGGGGWGGg..",
+  "gGGWGGGGGGGg.",
+  "..gGGGGGGg...",
+  ".gGGWGGGGGg..",
+  "gGGGGGGWGGGg.",
+  "gGWGGGGGGGGg.",
+  "gGGGGGWGGGGg.",
+  "......T......",
+  "......T......",
+  ".....TTT....."
+];
+var TREE_PAL = { G: "#2e6b3f", g: "#3f8a52", W: "#f0f7ff", T: "#6b4a2f" };
+// снеговик 11x13
+var SNOW_ROWS = [
+  "....WWW....",
+  "...WWWWW...",
+  "...WeWWe...",
+  "...WWOoW...",
+  "...SSSSS...",
+  "..WWWWWWW..",
+  ".WWWWWWWWW.",
+  ".WWbWWWbWW.",
+  ".WWWWWWWWW.",
+  "..WWWWWWW..",
+  "..WWWWWWW..",
+  "..wWWWWWw..",
+  "...wWWWw..."
+];
+var SNOW_PAL = { W: "#f4f9ff", w: "#d5e4f4", e: "#22334a", O: "#ff8c2e", o: "#e07017", S: "#e04b3f", b: "#22334a" };
+// варежка-жизнь 7x7
+var MIT_ROWS = ["..RRR..", ".RRRRR.", ".RRRRR.", ".RRdRR.", ".RRRRR.", ".WWWWW.", ".WWWWW."];
+var MIT_OK = { R: "#e04b3f", d: "#a83228", W: "#e8ecf2" };
+var MIT_LOST = { R: "#39465e", d: "#2c3850", W: "#55627c" };
+</script>
+<script>
+// ---------- звук: синтез WebAudio, никаких файлов ----------
+var AC = null, master = null;
+var muted = false;
+try { muted = localStorage.getItem("snowtag.muted") === "1"; } catch (e) {}
+function audioInit() {
+  if (!AC) {
+    var Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return false;
+    AC = new Ctx();
+    master = AC.createGain();
+    master.gain.value = 0.22;
+    master.connect(AC.destination);
+  }
+  if (AC.state === "suspended") AC.resume();
+  return true;
+}
+function tone(f0, f1, dur, type, vol, delay) {
+  if (!AC || muted) return;
+  var t = AC.currentTime + (delay || 0);
+  var o = AC.createOscillator(), g = AC.createGain();
+  o.type = type || "square";
+  o.frequency.setValueAtTime(f0, t);
+  o.frequency.exponentialRampToValueAtTime(Math.max(1, f1), t + dur);
+  g.gain.setValueAtTime(vol || 1, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  o.connect(g); g.connect(master);
+  o.start(t); o.stop(t + dur + 0.02);
+}
+function noise(dur, vol, delay, fc) {
+  if (!AC || muted) return;
+  var t = AC.currentTime + (delay || 0);
+  var n = Math.floor(AC.sampleRate * dur);
+  var buf = AC.createBuffer(1, n, AC.sampleRate);
+  var d = buf.getChannelData(0);
+  for (var i = 0; i < n; i++) d[i] = Math.random() * 2 - 1;
+  var src = AC.createBufferSource(); src.buffer = buf;
+  var f = AC.createBiquadFilter(); f.type = "lowpass"; f.frequency.value = fc || 1200;
+  var g = AC.createGain();
+  g.gain.setValueAtTime(vol || 0.5, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  src.connect(f); f.connect(g); g.connect(master);
+  src.start(t);
+}
+var sfx = {
+  tag: function () { noise(0.12, 0.5, 0, 1600); tone(880, 220, 0.18, "square", 0.7); tone(1320, 1760, 0.08, "square", 0.3, 0.03); },
+  hurt: function () { tone(220, 70, 0.3, "sawtooth", 0.8); noise(0.15, 0.4, 0, 600); },
+  sw: function () { tone(520, 780, 0.09, "square", 0.5); tone(780, 1040, 0.09, "square", 0.5, 0.08); },
+  start: function () { [440, 554, 659, 880].forEach(function (f, i) { tone(f, f, 0.12, "square", 0.5, i * 0.09); }); },
+  over: function () { [660, 494, 330, 220].forEach(function (f, i) { tone(f, f * 0.94, 0.22, "triangle", 0.6, i * 0.16); }); },
+  rec: function () { [523, 659, 784, 1046].forEach(function (f, i) { tone(f, f, 0.1, "square", 0.5, i * 0.08); }); },
+  throwS: function () { noise(0.08, 0.3, 0, 900); tone(500, 900, 0.1, "square", 0.4); },
+  freeze: function () { tone(1200, 300, 0.25, "sawtooth", 0.6); noise(0.2, 0.4, 0, 2400); tone(1800, 2400, 0.1, "square", 0.3, 0.05); }
+};
+
+// ---------- мир: каток, сугробы, препятствия ----------
+var DRIFTS = [ // зоны, где вязнет снег
+  { cx: 128, cy: 86, rx: 26, ry: 12 },
+  { cx: 236, cy: 120, rx: 26, ry: 12 },
+  { cx: 70, cy: 120, rx: 20, ry: 10 }
+];
+var ICES = [ // скользкий лёд
+  { x: 176, y: 52, w: 64, h: 30 },
+  { x: 26, y: 140, w: 54, h: 24 }
+];
+var TREES = [];   // {x, y} — база ствола, круг-препятствие r=4
+var SNOWMEN = [];
+var OBSTACLES = [];
+// Расстановка предметов: всегда 6 ёлок и 3 снеговика, по одному в зоне сетки 4x3.
+// Порядок зон и точки внутри зоны случайны, поэтому «сколько и где примерно» понятно,
+// но точные места каждый раз новые. Спавны, лёд и сугробы не занимаются.
+function buildMap() {
+  TREES.length = 0; SNOWMEN.length = 0; OBSTACLES.length = 0;
+  var padX = 26, padY = 26;
+  var zw = (MAXX - MINX - padX * 2) / 4, zh = (MAXY - MINY - padY * 2) / 3;
+  var spawns = [[160, 140], [80, 60], [240, 95], [150, 40]];
+  function clearOfSpawns(x, y, r) {
+    for (var sp = 0; sp < spawns.length; sp++) {
+      if (dist2(x, y, spawns[sp][0], spawns[sp][1]) < r * r) return false;
+    }
+    return true;
+  }
+  var zones = [];
+  for (var zy = 0; zy < 3; zy++) for (var zx = 0; zx < 4; zx++) {
+    var zx0 = MINX + padX + zx * zw + zw / 2, zy0 = MINY + padY + zy * zh + zh / 2;
+    if (clearOfSpawns(zx0, zy0, 30)) zones.push([zx0, zy0]);
+  }
+  // перемешиваем порядок зон
+  for (var s = zones.length - 1; s > 0; s--) {
+    var si = Math.floor(Math.random() * (s + 1));
+    var tmp = zones[s]; zones[s] = zones[si]; zones[si] = tmp;
+  }
+  var kinds = ["tree", "tree", "tree", "tree", "tree", "tree", "snow", "snow", "snow"];
+  zones.forEach(function (z, i) {
+    var kind = kinds[i];
+    var px = z[0], py = z[1], ok = false;
+    for (var tr = 0; tr < 20 && !ok; tr++) {
+      px = z[0] + (Math.random() - 0.5) * zw * 0.7;
+      py = z[1] + (Math.random() - 0.5) * zh * 0.7;
+      ok = clearOfSpawns(px, py, 28) && !inIce(px, py) && !inDrift(px, py);
+    }
+    if (!ok) { px = z[0]; py = z[1]; } // центр зоны уже проверен на спавны
+    if (kind === "tree") { TREES.push({ x: px, y: py }); OBSTACLES.push({ x: px, y: py - 2, r: 4 }); }
+    else { SNOWMEN.push({ x: px, y: py }); OBSTACLES.push({ x: px, y: py - 2, r: 3.5 }); }
+  });
+}
+buildMap();
+
+function inDrift(x, y) {
+  for (var i = 0; i < DRIFTS.length; i++) {
+    var d = DRIFTS[i];
+    var dx = (x - d.cx) / d.rx, dy = (y - d.cy) / d.ry;
+    if (dx * dx + dy * dy <= 1) return true;
+  }
+  return false;
+}
+function inIce(x, y) {
+  for (var i = 0; i < ICES.length; i++) {
+    var p = ICES[i];
+    if (x >= p.x && x <= p.x + p.w && y >= p.y && y <= p.y + p.h) return true;
+  }
+  return false;
+}
+
+// ---------- фоновая картинка двора (рисуется один раз) ----------
+var ground = document.createElement("canvas");
+ground.width = W; ground.height = H;
+(function paintGround() {
+  var g = ground.getContext("2d");
+  var rnd = mulberry32(20260112);
+  g.fillStyle = "#0d1830"; g.fillRect(0, 0, W, H);
+  // снежный двор
+  g.fillStyle = "#eaf2fb";
+  g.beginPath();
+  if (g.roundRect) { g.roundRect(FIELD.x, FIELD.y, FIELD.w, FIELD.h, 9); } else { g.rect(FIELD.x, FIELD.y, FIELD.w, FIELD.h); }
+  g.fill();
+  g.save(); g.clip();
+  // широкие полосы оттенков
+  g.fillStyle = "rgba(206,224,242,0.30)";
+  for (var y = FIELD.y + 6; y < FIELD.y + FIELD.h; y += 18) g.fillRect(FIELD.x, y, FIELD.w, 7);
+  // крапинки снега
+  for (var i = 0; i < 340; i++) {
+    g.fillStyle = i % 3 ? "rgba(203,222,241,0.8)" : "rgba(255,255,255,0.9)";
+    g.fillRect(FIELD.x + rnd() * FIELD.w | 0, FIELD.y + rnd() * FIELD.h | 0, 1, 1);
+  }
+  // сугробы
+  DRIFTS.forEach(function (d) {
+    g.fillStyle = "rgba(170,197,229,0.75)";
+    g.beginPath(); g.ellipse(d.cx, d.cy + 1, d.rx, d.ry, 0, 0, 7); g.fill();
+    g.fillStyle = "#f8fcff";
+    g.beginPath(); g.ellipse(d.cx, d.cy - 1, d.rx, d.ry, 0, 0, 7); g.fill();
+    g.fillStyle = "rgba(213,228,244,0.9)";
+    g.beginPath(); g.ellipse(d.cx - d.rx * 0.3, d.cy - 3, d.rx * 0.5, d.ry * 0.35, 0, 0, 7); g.fill();
+  });
+  // ледяные площадки
+  ICES.forEach(function (p) {
+    g.fillStyle = "#c2e2f4";
+    g.beginPath();
+    if (g.roundRect) { g.roundRect(p.x, p.y, p.w, p.h, 6); } else { g.rect(p.x, p.y, p.w, p.h); }
+    g.fill();
+    g.strokeStyle = "#9ecdea"; g.lineWidth = 1;
+    g.beginPath();
+    if (g.roundRect) { g.roundRect(p.x + 0.5, p.y + 0.5, p.w - 1, p.h - 1, 6); } else { g.rect(p.x + 0.5, p.y + 0.5, p.w - 1, p.h - 1); }
+    g.stroke();
+    g.strokeStyle = "rgba(255,255,255,0.6)"; g.lineWidth = 1;
+    for (var s = 0; s < 3; s++) {
+      var sx = p.x + 6 + rnd() * (p.w - 14), sy = p.y + 3 + rnd() * (p.h - 8);
+      g.beginPath(); g.moveTo(sx, sy); g.lineTo(sx + 7, sy + 3); g.stroke();
+    }
+    g.strokeStyle = "rgba(147,196,229,0.7)";
+    for (var c2 = 0; c2 < 2; c2++) {
+      var cx2 = p.x + 8 + rnd() * (p.w - 16), cy2 = p.y + 5 + rnd() * (p.h - 10);
+      g.beginPath(); g.moveTo(cx2, cy2); g.lineTo(cx2 - 5, cy2 + 4); g.stroke();
+    }
+  });
+  g.restore();
+  // снежный вал по кромке
+  g.strokeStyle = "#f6faff"; g.lineWidth = 5;
+  g.beginPath();
+  if (g.roundRect) { g.roundRect(FIELD.x, FIELD.y, FIELD.w, FIELD.h, 9); } else { g.rect(FIELD.x, FIELD.y, FIELD.w, FIELD.h); }
+  g.stroke();
+  g.strokeStyle = "#c7d8ec"; g.lineWidth = 1;
+  g.beginPath();
+  if (g.roundRect) { g.roundRect(FIELD.x - 3, FIELD.y - 3, FIELD.w + 6, FIELD.h + 6, 11); } else { g.rect(FIELD.x - 3, FIELD.y - 3, FIELD.w + 6, FIELD.h + 6); }
+  g.stroke();
+})();
+
+// ---------- падающий снег ----------
+var flakesFront = [], flakesBack = [];
+(function makeFlakes() {
+  var rnd = mulberry32(777);
+  for (var i = 0; i < 46; i++) flakesFront.push({ x: rnd() * W, y: rnd() * H, v: 9 + rnd() * 16, d: 4 + rnd() * 8, ph: rnd() * 6.28, s: rnd() < 0.3 ? 2 : 1 });
+  for (var j = 0; j < 26; j++) flakesBack.push({ x: rnd() * W, y: rnd() * H, v: 5 + rnd() * 8, d: 3 + rnd() * 5, ph: rnd() * 6.28, s: 1 });
+})();
+</script>
+<script>
+// ---------- персонажи ----------
+var PALETTES = {
+  player: { name: "ТЫ", ui: "#ffd23f", hat: "#ffd23f", hatD: "#d9a616", coat: "#e0562e", coatD: "#b03f1f" },
+  red:    { name: "КРАСНАЯ ШАПКА", ui: "#ff6a5e", hat: "#e33e33", hatD: "#a32520", coat: "#4a76c9", coatD: "#38599c" },
+  blue:   { name: "СИНЯЯ ШАПКА", ui: "#6fa5ff", hat: "#3f7ae0", hatD: "#2b56a8", coat: "#e8ecf2", coatD: "#c4ccd8" },
+  green:  { name: "ЗЕЛЁНАЯ ШАПКА", ui: "#6fe08a", hat: "#3aae4a", hatD: "#26803a", coat: "#8a56c9", coatD: "#6a3fa3" }
+};
+var KIDSprites = {};
+Object.keys(PALETTES).forEach(function (k) { KIDSprites[k] = buildKid(PALETTES[k]); });
+
+var state = {
+  mode: "menu", paused: false, t: 0, speed: 1, lang: "ru",
+  chaser: "player", grace: 0, score: 0, mittens: 3,
+  best: 0, newRec: false,
+  hurtFlash: 0, hintT: 7,
+  timeLeft: 300, survT: 0, won: false,
+  statThrows: 0, statHits: 0, statTags: 0, statFrozen: 0,
+  banner: { text: "", color: "#fff", t: 0, dur: 1 },
+  floats: [], poofs: [], prints: [], balls: []
+};
+try { state.best = parseInt(localStorage.getItem("snowtag.best") || "0", 10) || 0; } catch (e) {}
+try { state.speed = parseFloat(localStorage.getItem("snowtag.speed")) || 1; } catch (e) {}
+try { var _lg = localStorage.getItem("snowtag.lang"); if (_lg === "ru" || _lg === "en") state.lang = _lg; } catch (e) {}
+
+function makeEnt(id, pal, x, y, isBot) {
+  return {
+    id: id, pal: pal, bot: isBot,
+    x: x, y: y, vx: 0, vy: 0, r: 3.5,
+    view: "front", flip: false, walkT: 0, frame: 0,
+    stun: 0, fpT: 0, fpSide: 1,
+    // для ботов
+    phase: Math.random() * 6.28, stuckT: 0, rescueT: 0, resDx: 0, resDy: 0
+  };
+}
+var ents = [
+  makeEnt("player", PALETTES.player, 160, 140, false),
+  makeEnt("red", PALETTES.red, 80, 60, true),
+  makeEnt("blue", PALETTES.blue, 240, 95, true),
+  makeEnt("green", PALETTES.green, 150, 40, true)
+];
+var player = ents[0], bots = ents.slice(1);
+function entById(id) { for (var i = 0; i < ents.length; i++) if (ents[i].id === id) return ents[i]; return player; }
+
+function speedOf(id) { // скорость персонажа в текущий момент
+  if (id === "player") return 46;
+  var ramp = Math.min(20, state.score * 0.8);
+  return id === state.chaser ? Math.min(45, 37 + ramp * 0.4) : Math.min(36, 27 + ramp * 0.45);
+}
+function setBanner(text, color, dur) {
+  state.banner.text = text; state.banner.color = color || "#fff";
+  state.banner.dur = dur || 1.6; state.banner.t = state.banner.dur;
+}
+function addFloat(x, y, text, color) { state.floats.push({ x: x, y: y, text: text, color: color, t: 0.9 }); }
+function addStackFloat(key, x, y, color, n) { // один флоат на цель: «+2», «+3»… вместо кучи плюсиков
+  for (var i = 0; i < state.floats.length; i++) {
+    var f = state.floats[i];
+    if (f.key === key) {
+      f.n += n; f.x = x; f.y = y; f.t = 0.9;
+      f.text = (f.n > 0 ? "+" : "") + f.n;
+      return;
+    }
+  }
+  state.floats.push({ x: x, y: y, text: (n > 0 ? "+" : "") + n, color: color, t: 0.9, key: key, n: n });
+}
+function addPoof(x, y, n) {
+  for (var i = 0; i < (n || 10); i++) {
+    var a = Math.random() * 6.28, sp = 12 + Math.random() * 26;
+    state.poofs.push({ x: x, y: y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 6, t: 0.35 + Math.random() * 0.3, s: Math.random() < 0.4 ? 2 : 1 });
+  }
+}
+
+// ---------- физика ----------
+function moveEnt(e, dt) {
+  var ice = inIce(e.x, e.y), drift = inDrift(e.x, e.y);
+  var maxs = speedOf(e.id) * (drift ? 0.55 : 1);
+  var k = ice ? 2.2 : 8;
+  var dx = e.desX || 0, dy = e.desY || 0;
+  var len = Math.hypot(dx, dy);
+  if (len > 0) { dx /= len; dy /= len; }
+  var dvx = dx * maxs - e.vx, dvy = dy * maxs - e.vy;
+  var f = Math.min(1, k * dt);
+  e.vx += dvx * f; e.vy += dvy * f;
+  e.x += e.vx * dt; e.y += e.vy * dt;
+  // стены двора
+  if (e.x < MINX) { e.x = MINX; if (e.vx < 0) e.vx = 0; }
+  if (e.x > MAXX) { e.x = MAXX; if (e.vx > 0) e.vx = 0; }
+  if (e.y < MINY) { e.y = MINY; if (e.vy < 0) e.vy = 0; }
+  if (e.y > MAXY) { e.y = MAXY; if (e.vy > 0) e.vy = 0; }
+  // ёлки и снеговики
+  for (var i = 0; i < OBSTACLES.length; i++) {
+    var o = OBSTACLES[i], rr = o.r + e.r;
+    var ddx = e.x - o.x, ddy = e.y - o.y, d = Math.hypot(ddx, ddy);
+    if (d < rr && d > 0.001) {
+      var nx = ddx / d, ny = ddy / d;
+      e.x = o.x + nx * rr; e.y = o.y + ny * rr;
+      var vn = e.vx * nx + e.vy * ny;
+      if (vn < 0) { e.vx -= vn * nx; e.vy -= vn * ny; }
+    }
+  }
+  // анимация и следы
+  var spd = Math.hypot(e.vx, e.vy);
+  if (spd > 7) {
+    e.walkT += spd * dt;
+    e.frame = Math.floor(e.walkT / 6) % 2;
+    if (Math.abs(e.vx) > Math.abs(e.vy)) { e.view = "side"; e.flip = e.vx < 0; }
+    else { e.view = e.vy > 0 ? "front" : "back"; e.flip = false; }
+    if (!ice) {
+      e.fpT -= dt;
+      if (e.fpT <= 0) {
+        e.fpT = 0.14; e.fpSide = -e.fpSide;
+        var px = -e.vy / spd, py = e.vx / spd;
+        state.prints.push({ x: e.x + px * 2.4 * e.fpSide, y: e.y + 3 + py * 2.4 * e.fpSide, t: 3 });
+        if (state.prints.length > 90) state.prints.shift();
+      }
+    }
+  } else { e.frame = 0; }
+}
+function updateEntView(e) {
+  var spd = Math.hypot(e.vx, e.vy);
+  if (spd > 7) {
+    if (Math.abs(e.vx) > Math.abs(e.vy)) { e.view = "side"; e.flip = e.vx < 0; }
+    else { e.view = e.vy > 0 ? "front" : "back"; e.flip = false; }
+  }
+}
+</script>
+<script>
+// ---------- искусственный интеллект ботов ----------
+function botAI(e, dt) {
+  e.desX = 0; e.desY = 0;
+  if (e.stun > 0) return;
+  var dirX = 0, dirY = 0;
+  var chaser = entById(state.chaser);
+  if (e.id === state.chaser) {
+    // цель: не строго ближайший, а взвешенно-случайная (ближе — вероятнее),
+    // с переобдумыванием раз в 2-4.5с — иначе салки ходят по одному кругу
+    e.rethinkT = (e.rethinkT || 0) - dt;
+    var tgt = entById(e.targetId);
+    if (!tgt || tgt === e || tgt.stun > 0 || e.rethinkT <= 0) {
+      var cands = [], ws = [], total = 0;
+      ents.forEach(function (o) {
+        if (o === e || o.stun > 0) return;
+        var w = 1 / Math.pow(Math.sqrt(dist2(e.x, e.y, o.x, o.y)) + 40, 1.5);
+        cands.push(o); ws.push(w); total += w;
+      });
+      if (cands.length) {
+        var r = Math.random() * total, pick = cands[cands.length - 1];
+        for (var ci = 0; ci < cands.length; ci++) { r -= ws[ci]; if (r <= 0) { pick = cands[ci]; break; } }
+        tgt = pick; e.targetId = pick.id;
+        e.rethinkT = 2 + Math.random() * 2.5;
+      }
+    }
+    if (tgt) {
+      dirX = (tgt.x + tgt.vx * 0.3) - e.x;
+      dirY = (tgt.y + tgt.vy * 0.3) - e.y;
+    }
+    // лёгкое виляние
+    var wa = Math.sin(state.t * 2.3 + e.phase) * 0.35;
+    var ca = Math.cos(wa), sa = Math.sin(wa);
+    var tx = dirX * ca - dirY * sa, ty = dirX * sa + dirY * ca;
+    dirX = tx; dirY = ty;
+  } else {
+    // убегает от водящего
+    dirX = e.x - chaser.x; dirY = e.y - chaser.y;
+    var d = Math.hypot(dirX, dirY) || 1;
+    if (d > 90) { // далеко — гуляет, но держится подальше от центра погони
+      var wob = Math.sin(state.t * 0.9 + e.phase) * 0.7;
+      var cx2 = dirX * Math.cos(wob) - dirY * Math.sin(wob);
+      var cy2 = dirX * Math.sin(wob) + dirY * Math.cos(wob);
+      dirX = cx2 * 0.5 + (160 - e.x) * 0.12;
+      dirY = cy2 * 0.5 + (100 - e.y) * 0.12;
+    }
+    // спасение из заторов
+    if (e.rescueT > 0) {
+      e.rescueT -= dt;
+      dirX = e.resDx; dirY = e.resDy;
+    } else {
+      if (Math.hypot(e.vx, e.vy) < 8) e.stuckT += dt; else e.stuckT = 0;
+      if (e.stuckT > 0.7) {
+        e.stuckT = 0; e.rescueT = 0.55;
+        var ra = Math.random() * 6.28;
+        e.resDx = Math.cos(ra); e.resDy = Math.sin(ra);
+      }
+    }
+    // бегун изредка кидает снежок в водящего — даже если водит бот: боты салют друг друга
+    e.throwT = (e.throwT === undefined ? 3 : e.throwT) - dt;
+    if (e.throwT <= 0) {
+      if (d < 140) {
+        e.throwT = 5 + Math.random() * 4;
+        var ex2 = chaser.x + chaser.vx * 0.3 + (Math.random() - 0.5) * 28;
+        var ey2 = chaser.y - 4 + chaser.vy * 0.3 + (Math.random() - 0.5) * 28;
+        var bdx = ex2 - e.x, bdy = ey2 - (e.y - 6);
+        var bd2 = Math.hypot(bdx, bdy) || 1;
+        state.balls.push({ x: e.x, y: e.y - 6, vx: bdx / bd2 * 110, vy: bdy / bd2 * 110, t: 1.5, owner: e.id });
+        sfx.throwS();
+      } else e.throwT = 1.2; // далеко — попробует чуть позже
+    }
+  }
+  // нормализуем базовое направление
+  var l2 = Math.hypot(dirX, dirY) || 1;
+  dirX /= l2; dirY /= l2;
+  // слегка разбегаются друг от друга
+  if (e.id !== state.chaser) {
+    bots.forEach(function (o) {
+      if (o === e) return;
+      var dd = dist2(e.x, e.y, o.x, o.y);
+      if (dd < 64 && dd > 0.01) {
+        var dl = Math.sqrt(dd);
+        var wgt = (8 - dl) / 8 * 1.2;
+        dirX += (e.x - o.x) / dl * wgt;
+        dirY += (e.y - o.y) / dl * wgt;
+      }
+    });
+  }
+  // не врезаться в стены: прогноз на 12px вперёд (по нормализованному вектору!)
+  // только для бегунов: водящий без этого правила — иначе у кромки (игрок «прилип» к стене) его не достать
+  if (e.id !== state.chaser) {
+    var fx = e.x + dirX * 12, fy = e.y + dirY * 12;
+    if (fx < MINX + 4) dirX += (MINX + 4 - fx) * 0.3;
+    if (fx > MAXX - 4) dirX -= (fx - (MAXX - 4)) * 0.3;
+    if (fy < MINY + 4) dirY += (MINY + 4 - fy) * 0.3;
+    if (fy > MAXY - 4) dirY -= (fy - (MAXY - 4)) * 0.3;
+  }
+  // объезжать ёлки/снеговиков
+  OBSTACLES.forEach(function (o) {
+    var rr = o.r + 7;
+    var d = dist2(e.x, e.y, o.x, o.y);
+    if (d < rr * rr && d > 0.01) {
+      var dl = Math.sqrt(d);
+      var wgt = (rr - dl) / rr * 1.6;
+      dirX += (e.x - o.x) / dl * wgt;
+      dirY += (e.y - o.y) / dl * wgt;
+    }
+  });
+  var l3 = Math.hypot(dirX, dirY) || 1;
+  e.desX = dirX / l3; e.desY = dirY / l3;
+}
+
+// ---------- пятнашки: правила ----------
+function doTag(attacker, victim) {
+  var mx = (attacker.x + victim.x) / 2, my = (attacker.y + victim.y) / 2;
+  addPoof(mx, my, 12);
+  state.chaser = victim.id;
+  victim.stun = victim === player ? 0.9 : 0.75;
+  state.grace = 1.3;
+  if (attacker === player) {
+    state.score++;
+    sfx.tag();
+    addFloat(mx, my - 6, "+1", "#ffffff");
+    setBanner(T("leads") + nameOf(victim.id), victim.pal.ui, 1.6);
+  } else if (victim === player) {
+    state.mittens--;
+    state.statTags++;
+    sfx.hurt();
+    state.hurtFlash = 0.35;
+    addFloat(mx, my - 6, "-1", "#ff5340");
+    if (state.mittens <= 0) {
+      state.mode = "over";
+      if (state.score > state.best) {
+        state.best = state.score; state.newRec = true;
+        try { localStorage.setItem("snowtag.best", String(state.best)); } catch (e2) {}
+        sfx.rec();
+      } else sfx.over();
+    } else {
+      setBanner(T("youLead"), "#ffffff", 1.8);
+    }
+  } else {
+    sfx.sw();
+    state.score++; // бот осалил другого бота — очко тебе: салки прошли мимо
+    addFloat(mx, my - 6, "+1", "#ffffff");
+    setBanner(T("leads") + nameOf(victim.id), victim.pal.ui, 1.6);
+  }
+}
+function checkTags() {
+  if (state.grace > 0) return;
+  var ch = entById(state.chaser);
+  if (ch.stun > 0) return;
+  for (var i = 0; i < ents.length; i++) {
+    var o = ents[i];
+    if (o === ch || o.stun > 0) continue;
+    if (dist2(ch.x, ch.y, o.x, o.y) < 6.5 * 6.5) { doTag(ch, o); return; }
+  }
+}
+
+// ---------- сброс и запуск ----------
+function resetGame() {
+  state.mode = "play"; state.paused = false;
+  state.chaser = "player"; state.score = 0; state.mittens = 3;
+  state.grace = 1.0; state.hurtFlash = 0; state.hintT = 7; state.newRec = false;
+  state.floats.length = 0; state.poofs.length = 0; state.prints.length = 0;
+  state.balls.length = 0; snowCD = 0;
+  state.timeLeft = 300; state.survT = 0; state.won = false;
+  state.statThrows = 0; state.statHits = 0; state.statTags = 0; state.statFrozen = 0;
+  buildMap(); // новая расстановка ёлок и снеговиков на каждую игру
+  var starts = { player: [160, 140], red: [80, 60], blue: [240, 95], green: [150, 40] };
+  ents.forEach(function (e) {
+    e.x = starts[e.id][0]; e.y = starts[e.id][1];
+    e.vx = 0; e.vy = 0; e.stun = 0; e.walkT = 0; e.frame = 0;
+    e.view = "front"; e.flip = false;
+    e.targetId = null; e.rethinkT = 0;
+    e.throwT = 2.5 + Math.random() * 3; // первый снежок у бегуна — не сразу
+  });
+  setBanner(T("surviveHint"), "#ffffff", 2);
+  sfx.start();
+}
+function action() { // Enter / тап по полю
+  audioInit();
+  if (state.mode === "menu" || state.mode === "over") resetGame();
+  else if (state.paused) { state.paused = false; }
+}
+
+// ---------- снежки: пока ты не водящий, пробел кидает в водящего ----------
+var snowCD = 0; // перезарядка броска, сек
+function throwSnowball() {
+  if (snowCD > 0 || state.mode !== "play" || state.paused) return;
+  if (state.chaser === "player" || player.stun > 0) return; // водящий снежки не кидает
+  var ch = entById(state.chaser);
+  var tx = ch.x + ch.vx * 0.3, ty = ch.y + ch.vy * 0.3; // опережение по скорости водящего
+  var dx = tx - player.x, dy = ty - player.y;
+  var d = Math.hypot(dx, dy) || 1;
+  snowCD = 1.1;
+  state.balls.push({ x: player.x, y: player.y - 6, vx: dx / d * 140, vy: dy / d * 140, t: 1.2, owner: "player" });
+  state.statThrows++;
+  sfx.throwS();
+}
+function segDist2(x1, y1, x2, y2, px, py) { // расстояние² от точки до отрезка — свип-коллизия снежка
+  var dx = x2 - x1, dy = y2 - y1;
+  var l2 = dx * dx + dy * dy;
+  var t = l2 ? ((px - x1) * dx + (py - y1) * dy) / l2 : 0;
+  t = t < 0 ? 0 : (t > 1 ? 1 : t);
+  return dist2(px, py, x1 + t * dx, y1 + t * dy);
+}
+function updateBalls(dt) {
+  snowCD = Math.max(0, snowCD - dt);
+  for (var i = state.balls.length - 1; i >= 0; i--) {
+    var b = state.balls[i];
+    var ox = b.x, oy = b.y; // позиция в прошлом кадре для свипа
+    b.x += b.vx * dt; b.y += b.vy * dt; b.t -= dt;
+    var dead = b.t <= 0 || b.x < MINX - 2 || b.x > MAXX + 2 || b.y < MINY - 2 || b.y > MAXY + 2;
+    if (!dead) {
+      // снежок замораживает любого, кроме того, кто его кинул
+      for (var o = 0; o < ents.length; o++) {
+        var kid = ents[o];
+        if (kid.id === b.owner || kid.stun > 0) continue;
+        if (segDist2(ox, oy, b.x, b.y, kid.x, kid.y - 4) < 7 * 7) {
+          kid.stun = kid === player ? 1.3 : 1.8; // игрока морозим слабее — их трое
+          state.statHits += b.owner === "player" ? 1 : 0;
+          state.statFrozen += kid === player ? 1 : 0;
+          // очки за снежки: твой бросок попал — +1, в тебя попали — −1 (не ниже нуля)
+          if (b.owner === "player") {
+            state.score++;
+            addStackFloat("hits:" + kid.id, Math.min(kid.x + 14, 294), kid.y - 12, "#ffffff", 1);
+          } else if (kid === player) {
+            state.score = Math.max(0, state.score - 1);
+            addStackFloat("hits:" + kid.id, Math.min(kid.x + 14, 294), kid.y - 12, "#ff9a8f", -1);
+          }
+          addPoof(kid.x, kid.y - 4, 14);
+          addFloat(kid.x, kid.y - 10, T("frozen"), "#9fdcff");
+          sfx.freeze();
+          dead = true;
+          break;
+        }
+      }
+    }
+    if (!dead) {
+      for (var ob = 0; ob < OBSTACLES.length; ob++) {
+        if (dist2(b.x, b.y, OBSTACLES[ob].x, OBSTACLES[ob].y - 2) < (OBSTACLES[ob].r + 1) * (OBSTACLES[ob].r + 1)) {
+          addPoof(b.x, b.y, 6); dead = true; break;
+        }
+      }
+    }
+    if (dead) state.balls.splice(i, 1);
+  }
+}
+</script>
+<script>
+// ---------- языки интерфейса: RU / EN ----------
+var LANGS = {
+  ru: {
+    title: "СНЕЖНЫЕ ПЯТНАШКИ", sub: "ЗИМНИЕ ДОГОНЯЛКИ",
+    r1: "СТРЕЛКИ ИЛИ WASD - БЕГ",
+    r2: "ЗАПЯТНАЙ ДРУГОГО - ОН СТАНЕТ ВОДИТЬ",
+    r3: "НЕ ВОДИШЬ? ПРОБЕЛ - СНЕЖОК В ВОДЯЩЕГО!",
+    r4: "СНЕЖОК ЗАМОРАЖИВАЕТ - У БОТОВ ТОЖЕ ЕСТЬ!",
+    r5: "ПРОДЕРЖИСЬ 5 МИНУТ - ПОБЕДА!",
+    r6: "M - ЗВУК  P - ПАУЗА  R - ЗАНОВО",
+    speedLbl: "СКОРОСТЬ:", blink: "НАЖМИ ENTER ИЛИ СТРЕЛКИ",
+    bestLbl: "РЕКОРД: ", scoreLbl: "СЧЁТ: ",
+    hintRun: "СТРЕЛКИ/WASD - БЕГ",
+    hintClick: "КЛИКНИ ПО ИГРЕ, ЧТОБЫ УПРАВЛЯТЬ С КЛАВИАТУРЫ",
+    pause: "ПАУЗА", pauseKey: "P - ПРОДОЛЖИТЬ",
+    leads: "ВОДИТ: ", youLead: "ТЕПЕРЬ ВОДИШЬ ТЫ!", surviveHint: "ПРОДЕРЖИСЬ 5 МИНУТ!", soundOff: "ЗВУК: ВЫКЛ", soundOn: "ЗВУК: ВКЛ", frozen: "ЗАМОРОЗКА",
+    win: "ПОБЕДА!", winSub: "ТЫ ПРОВЁЛ ВСЮ ИГРУ - 5 МИНУТ!",
+    over: "ИГРА ОКОНЧЕНА", newRec: "НОВЫЙ РЕКОРД!",
+    retry: "ПОВТОРИТЬ?", retryHint: "ИЛИ НАЖМИ ENTER",
+    stScore: "ОЧКИ (ТЫ + БОТЫ ДРУГ ДРУГА)", stSurv: "ПРОДЕРЖАЛ", stMitt: "ВАРЕЖКИ ЦЕЛЫ",
+    stSnow: "СНЕЖКИ (БРОШЕНО/ПОПАДАНИЙ)", stAcc: "ТОЧНОСТЬ", of3: "ИЗ 3",
+    stFrozen: "ТЕБЯ ЗАМОРОЗИЛИ", stTags: "ТЕБЯ ЗАПЯТНАЛИ",
+    namePlayer: "ИГРОК", nameRed: "КРАСНЫЙ", nameBlue: "СИНИЙ", nameGreen: "ЗЕЛЁНЫЙ"
+  },
+  en: {
+    title: "SNOW TAG", sub: "WINTER CATCH GAME",
+    r1: "ARROWS OR WASD - RUN",
+    r2: "TAG SOMEONE - THEY BECOME THE CHASER",
+    r3: "NOT CHASING? SPACE THROWS A SNOWBALL!",
+    r4: "SNOWBALLS FREEZE - BOTS HAVE THEM TOO!",
+    r5: "SURVIVE 5 MINUTES TO WIN!",
+    r6: "M - SOUND  P - PAUSE  R - RESTART",
+    speedLbl: "SPEED:", blink: "PRESS ENTER OR ARROWS",
+    bestLbl: "BEST: ", scoreLbl: "SCORE: ",
+    hintRun: "ARROWS/WASD - RUN",
+    hintClick: "CLICK THE GAME TO ENABLE KEYBOARD",
+    pause: "PAUSED", pauseKey: "P - RESUME",
+    leads: "CHASING: ", youLead: "YOU ARE THE CHASER NOW!", surviveHint: "SURVIVE 5 MINUTES!", soundOff: "SOUND: OFF", soundOn: "SOUND: ON", frozen: "FROZEN!",
+    win: "YOU WIN!", winSub: "YOU LASTED THE FULL 5 MINUTES!",
+    over: "GAME OVER", newRec: "NEW BEST!",
+    retry: "RETRY?", retryHint: "OR PRESS ENTER",
+    stScore: "POINTS (ALL TAG EACH OTHER)", stSurv: "LASTED", stMitt: "MITTENS LEFT",
+    stSnow: "SNOWBALLS (THROWN/HITS)", stAcc: "ACCURACY", of3: "OF 3",
+    stFrozen: "TIMES FROZEN", stTags: "TIMES TAGGED",
+    namePlayer: "PLAYER", nameRed: "RED", nameBlue: "BLUE", nameGreen: "GREEN"
+  }
+};
+function T(k) { var d = LANGS[state.lang || "ru"]; return d[k] || LANGS.ru[k] || k; }
+function nameOf(id) { return T("name" + id.charAt(0).toUpperCase() + id.slice(1)); }
+function applyLang() { // вкладка, шапка страницы, подсказка под полем и подписи доступности
+  var en = state.lang === "en";
+  document.title = en ? "Snow Tag - winter catch game" : "Снежные пятнашки — зимние догонялки";
+  var h1 = document.querySelector("h1");
+  if (h1) h1.textContent = en ? "Snow Tag" : "Снежные пятнашки";
+  var sub = document.querySelector(".sub");
+  if (sub) sub.textContent = en ? "winter catch game" : "зимние догонялки";
+  var h = document.querySelector(".kbd-hint");
+  if (h) h.innerHTML = en
+    ? "<b>Arrows / WASD</b> - run · <b>Space</b> - snowball (when not chasing) · <b>Enter</b> - start · <b>P</b> - pause · <b>M</b> - sound · <b>R</b> - restart · game speed - <b>0.5X / 1X / 2X</b> in the menu · if keys do not respond, click the game field"
+    : "<b>Стрелки / WASD</b> — бег · <b>Пробел</b> — снежок (когда не водишь) · <b>Enter</b> — старт · <b>P</b> — пауза · <b>M</b> — звук · <b>R</b> — заново · скорость игры — кнопки <b>0.5X / 1X / 2X</b> в меню · если клавиши не реагируют, кликни по игровому полю";
+  var cv = document.getElementById("cv");
+  if (cv) cv.setAttribute("aria-label", en ? "Game field" : "Игровое поле");
+  var padLbl = { u: ["Up", "Вверх"], l: ["Left", "Влево"], d: ["Down", "Вниз"], r: ["Right", "Вправо"], t: ["Throw a snowball", "Бросить снежок"] };
+  document.querySelectorAll("#pad button").forEach(function (b) {
+    var k = b.getAttribute("data-k");
+    if (padLbl[k]) b.setAttribute("aria-label", en ? padLbl[k][0] : padLbl[k][1]);
+  });
+}
+applyLang();
+
+// ---------- обновление ----------
+function update(dt) {
+  state.t += dt;
+  // снег
+  flakesFront.concat(flakesBack).forEach(function (f) {
+    f.y += f.v * dt;
+    f.x += Math.sin(state.t * 0.7 + f.ph) * f.d * dt;
+    if (f.y > H + 2) { f.y = -2; f.x = Math.random() * W; }
+    if (f.x > W + 2) f.x = -2; else if (f.x < -2) f.x = W + 2;
+  });
+  // частицы и подписи
+  for (var i = state.poofs.length - 1; i >= 0; i--) {
+    var p = state.poofs[i];
+    p.t -= dt; p.x += p.vx * dt; p.y += p.vy * dt;
+    if (p.t <= 0) state.poofs.splice(i, 1);
+  }
+  for (var j = state.floats.length - 1; j >= 0; j--) {
+    var fl = state.floats[j];
+    fl.t -= dt; fl.y -= 14 * dt;
+    if (fl.t <= 0) state.floats.splice(j, 1);
+  }
+  for (var k = state.prints.length - 1; k >= 0; k--) {
+    state.prints[k].t -= dt;
+    if (state.prints[k].t <= 0) state.prints.splice(k, 1);
+  }
+  if (state.banner.t > 0) state.banner.t -= dt;
+  if (state.hurtFlash > 0) state.hurtFlash -= dt;
+  kbFocusT -= dt;
+  if (kbFocusT <= 0) {
+    kbFocusT = 0.5;
+    try { kbFocus = document.hasFocus(); } catch (e) { kbFocus = true; }
+  }
+
+  if (state.mode !== "play" || state.paused) return;
+  if (state.hintT > 0) state.hintT -= dt;
+  ents.forEach(function (e) { if (e.stun > 0) e.stun -= dt; });
+  if (state.grace > 0) state.grace -= dt;
+  state.survT += dt;
+  state.timeLeft -= dt;
+  if (state.timeLeft <= 0) { // продержался 5 минут — победа!
+    state.timeLeft = 0;
+    state.won = true;
+    state.mode = "over";
+    addPoof(player.x, player.y - 6, 18);
+    for (var wp = 0; wp < 5; wp++) addPoof(30 + Math.random() * 260, 40 + Math.random() * 110, 8);
+    if (state.score > state.best) {
+      state.best = state.score; state.newRec = true;
+      try { localStorage.setItem("snowtag.best", String(state.best)); } catch (eW) {}
+    }
+    sfx.rec();
+    return;
+  }
+
+  // ввод игрока
+  if (player.stun <= 0) {
+    player.desX = (keys.r - keys.l);
+    player.desY = (keys.d - keys.u);
+  } else { player.desX = 0; player.desY = 0; }
+  bots.forEach(function (b) { botAI(b, dt); });
+  ents.forEach(function (e) { moveEnt(e, dt); });
+  updateEntView(player);
+  checkTags();
+  updateBalls(dt);
+}
+
+// ---------- отрисовка ----------
+function drawKid(e) {
+  var spr = KIDSprites[e.id][e.view][e.frame];
+  var feetY = Math.round(e.y) + 4;
+  if (e.stun > 0) { // заморожен: ледяная аура
+    ctx.fillStyle = "rgba(140,200,255," + (0.22 + 0.14 * Math.sin(state.t * 8)).toFixed(2) + ")";
+    ctx.beginPath(); ctx.ellipse(Math.round(e.x), Math.round(e.y) - 3, 8, 10, 0, 0, 7); ctx.fill();
+  }
+  ctx.drawImage(spr, Math.round(e.x) - 6, feetY - 14);
+  if (e.stun > 0) { // оглушён: звёздочки
+    ctx.fillStyle = "rgba(255,255,255," + (0.5 + 0.5 * Math.sin(state.t * 20)) + ")";
+    ctx.fillRect(Math.round(e.x) - 3, feetY - 16, 1, 1);
+    ctx.fillRect(Math.round(e.x) + 2, feetY - 17, 1, 1);
+    ctx.fillRect(Math.round(e.x), feetY - 19, 1, 1);
+  }
+}
+function render() {
+  ctx.drawImage(ground, 0, 0);
+  // следы
+  state.prints.forEach(function (p) {
+    ctx.fillStyle = "rgba(150,175,210," + (p.t / 3 * 0.6).toFixed(2) + ")";
+    ctx.fillRect(Math.round(p.x), Math.round(p.y), 1, 2);
+  });
+  // задний снег
+  ctx.fillStyle = "rgba(255,255,255,0.35)";
+  flakesBack.forEach(function (f) { ctx.fillRect(f.x | 0, f.y | 0, f.s, f.s); });
+  // тени
+  ents.forEach(function (e) {
+    ctx.fillStyle = "rgba(13,25,45,0.22)";
+    ctx.beginPath(); ctx.ellipse(e.x, e.y + 4.5, 3.6, 1.6, 0, 0, 7); ctx.fill();
+  });
+  TREES.forEach(function (t) {
+    ctx.fillStyle = "rgba(13,25,45,0.22)";
+    ctx.beginPath(); ctx.ellipse(t.x, t.y + 1, 5, 2, 0, 0, 7); ctx.fill();
+  });
+  SNOWMEN.forEach(function (s) {
+    ctx.fillStyle = "rgba(13,25,45,0.22)";
+    ctx.beginPath(); ctx.ellipse(s.x, s.y + 1, 4.5, 1.8, 0, 0, 7); ctx.fill();
+  });
+  // все объекты по глубине (2.5D)
+  var items = [];
+  TREES.forEach(function (t) { items.push({ y: t.y, f: function () { ctx.drawImage(treeSpr, t.x - 6, t.y - 17); } }); });
+  SNOWMEN.forEach(function (s) { items.push({ y: s.y, f: function () { ctx.drawImage(snowSpr, s.x - 5, s.y - 13); } }); });
+  ents.forEach(function (e) { items.push({ y: e.y + 3, f: function () { drawKid(e); } }); });
+  items.sort(function (a, b) { return a.y - b.y; });
+  items.forEach(function (it) { it.f(); });
+  // снежки в полёте — сплошная тёмная кайма 4x4 для контраста на снегу, у ботов голубое ядро
+  state.balls.forEach(function (b) {
+    var bx = Math.round(b.x), by = Math.round(b.y);
+    ctx.fillStyle = "rgba(58,88,128,0.7)"; // тёмный след из двух точек
+    ctx.fillRect(Math.round(b.x - b.vx * 0.035), Math.round(b.y - b.vy * 0.035), 1, 1);
+    ctx.fillRect(Math.round(b.x - b.vx * 0.07), Math.round(b.y - b.vy * 0.07), 1, 1);
+    ctx.fillStyle = "#16283f"; // кайма
+    ctx.fillRect(bx - 2, by - 2, 4, 4);
+    ctx.fillStyle = b.owner === "player" ? "#ffffff" : "#9fdcff";
+    ctx.fillRect(bx - 1, by - 1, 2, 2);
+  });
+  // пуфы от пятнашек
+  state.poofs.forEach(function (p) {
+    ctx.fillStyle = "rgba(240,249,255," + Math.max(0, p.t * 2).toFixed(2) + ")";
+    ctx.fillRect(p.x | 0, p.y | 0, p.s, p.s);
+  });
+  // парящие «+N» / «-N» на тёмной плашке: 1px-глифы с обводкой на снегу сливались в шахматное пятно
+  state.floats.forEach(function (fl) {
+    drawChip(fl.text, Math.round(fl.x), Math.round(fl.y), fl.color, 1, 1);
+  });
+  // передний снег
+  flakesFront.forEach(function (f) {
+    ctx.fillStyle = f.s === 2 ? "rgba(255,255,255,0.9)" : "rgba(255,255,255,0.6)";
+    ctx.fillRect(f.x | 0, f.y | 0, f.s, f.s);
+  });
+  // вспышка при потере варежки
+  if (state.hurtFlash > 0) {
+    ctx.fillStyle = "rgba(255,70,70," + (state.hurtFlash * 0.8).toFixed(2) + ")";
+    ctx.fillRect(0, 0, W, H);
+  }
+  // маркер водящего: просто красный «!» над головой, целые пиксели
+  if (state.mode === "play") {
+    var ch = entById(state.chaser);
+    var mcx = Math.round(ch.x), mcy = Math.round(ch.y) - 24 - Math.round(Math.sin(state.t * 6));
+    ctx.fillStyle = "#ff4646";
+    ctx.fillRect(mcx - 1, mcy, 3, 5); // палка знака
+    ctx.fillRect(mcx - 1, mcy + 6, 3, 2); // точка
+  }
+  drawHUD();
+}
+function drawHUD() {
+  ctx.fillStyle = "#0f1a30";
+  ctx.fillRect(0, 0, W, 18);
+  for (var i = 0; i < 3; i++) {
+    ctx.drawImage(i < state.mittens ? mitOK : mitLost, 8 + i * 10, 6);
+  }
+  // снежок: готовность (яркий = можно кидать)
+  var ready = snowCD <= 0 && state.mode === "play" && state.chaser !== "player";
+  ctx.globalAlpha = ready ? 1 : 0.3;
+  ctx.fillStyle = "#eaf4ff";
+  ctx.beginPath(); ctx.arc(45, 10, 4, 0, 7); ctx.fill();
+  if (snowCD > 0) { // дуга перезарядки
+    ctx.fillStyle = "#9fc4e8";
+    ctx.beginPath(); ctx.moveTo(45, 10);
+    ctx.arc(45, 10, 4, -Math.PI / 2, -Math.PI / 2 + (1 - snowCD / 1.1) * 6.283);
+    ctx.closePath(); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  drawText(ctx, T("scoreLbl") + state.score, 160, 7, "#ffffff", 1, 1);
+  if ((state.speed || 1) !== 1) drawText(ctx, state.speed + "X", 68, 7, "#7d9cc4", 1, 1); // индикатор скорости
+  // таймер: сколько осталось продержаться до победы
+  var tl = Math.ceil(state.timeLeft), tm = Math.floor(tl / 60), ts = tl % 60;
+  var tcol = tl <= 30 ? (state.t % 0.8 < 0.4 ? "#ff6a5e" : "#ffffff") : "#cfe0f5";
+  drawText(ctx, tm + ":" + (ts < 10 ? "0" : "") + ts, 112, 7, tcol, 1, 1);
+  var recShown = Math.max(state.best, state.score);
+  drawText(ctx, T("bestLbl") + recShown, 313, 7, state.score > state.best && state.best > 0 ? "#58e07d" : "#9fdcff", 1, 2);
+  // баннер события
+  if (state.banner.t > 0) {
+    var a = Math.min(1, state.banner.t / 0.3);
+    ctx.globalAlpha = a;
+    drawChip(state.banner.text, 160, 27, state.banner.color, 1, 1);
+    ctx.globalAlpha = 1;
+  }
+  // подсказка в начале
+  if (state.hintT > 0 && state.mode === "play") {
+    ctx.globalAlpha = Math.min(1, state.hintT / 1.5);
+    drawChip(T("hintRun"), 160, 164, "#ffffff", 1, 1);
+    ctx.globalAlpha = 1;
+  }
+  // если страница не в фокусе — клавиши не дойдут, подскажем
+  if (state.mode === "play" && !state.paused && !kbFocus) {
+    drawChip(T("hintClick"), 160, 76, "#ffffff", 1, 1);
+  }
+  if (state.paused && state.mode === "play") {
+    ctx.fillStyle = "rgba(6,12,26,0.55)"; ctx.fillRect(0, 18, W, H - 18);
+    drawTextO(ctx, T("pause"), 160, 84, "#ffffff", 2, 1);
+    drawText(ctx, T("pauseKey"), 160, 106, "#9fc0e8", 1, 1);
+  }
+  if (state.mode === "menu") drawMenu();
+  if (state.mode === "over") drawOver();
+}
+</script>
+<script>
+// ---------- меню и финальный экран ----------
+var speedBtns = [
+  { v: 0.5, label: "0.5X", w: 25 },
+  { v: 1, label: "1X", w: 15 },
+  { v: 2, label: "2X", w: 15 }
+]; // зоны клика (x/y/h) заполняются при отрисовке меню
+var langBtns = [
+  { v: "ru", label: "RU", w: 16 },
+  { v: "en", label: "EN", w: 16 }
+]; // зоны клика (x/y/h) заполняются при отрисовке меню
+function drawMenu() {
+  ctx.fillStyle = "rgba(6,12,26,0.5)"; ctx.fillRect(0, 18, W, H - 18);
+  drawTextO(ctx, T("title"), 160, 36, "#ffffff", 2, 1);
+  drawText(ctx, T("sub"), 160, 58, "#8fb7e8", 1, 1);
+  var lines = [T("r1"), T("r2"), T("r3"), T("r4"), T("r5"), T("r6")];
+  lines.forEach(function (s, i) {
+    drawText(ctx, s, 160, 68 + i * 10, "#cfe0f5", 1, 1);
+  });
+  // язык: RU / EN (правый верхний угол меню)
+  var lx = 313 - (16 * 2 + 5);
+  langBtns.forEach(function (lb) {
+    var sel = state.lang === lb.v;
+    ctx.fillStyle = sel ? "#e8f2fc" : "rgba(9,17,32,0.72)";
+    ctx.strokeStyle = "#4a6a94"; ctx.lineWidth = 1;
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(lx, 20, lb.w, 12, 4); else ctx.rect(lx, 20, lb.w, 12);
+    ctx.fill();
+    if (!sel) ctx.stroke();
+    drawText(ctx, lb.label, lx + lb.w / 2, 23, sel ? "#16283f" : "#9fc0e8", 1, 1);
+    lb.x = lx; lb.y = 20; lb.h = 12;
+    lx += lb.w + 5;
+  });
+  // выбор скорости: 0.5X / 1X / 2X
+  drawText(ctx, T("speedLbl"), 160, 125, "#7d9cc4", 1, 1);
+  var totW = 25 + 15 + 15 + 12, bx = Math.round(160 - totW / 2);
+  speedBtns.forEach(function (sb) {
+    var sel = (state.speed || 1) === sb.v;
+    ctx.fillStyle = sel ? "#e8f2fc" : "rgba(9,17,32,0.72)";
+    ctx.strokeStyle = "#4a6a94"; ctx.lineWidth = 1;
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(bx, 134, sb.w, 13, 4); else ctx.rect(bx, 134, sb.w, 13);
+    ctx.fill();
+    if (!sel) ctx.stroke();
+    drawText(ctx, sb.label, bx + sb.w / 2, 138, sel ? "#16283f" : "#9fc0e8", 1, 1);
+    sb.x = bx; sb.y = 134; sb.h = 13;
+    bx += sb.w + 6;
+  });
+  if (state.t % 1 < 0.62) drawTextO(ctx, T("blink"), 160, 152, "#ffffff", 1, 1);
+  if (state.best > 0) drawText(ctx, T("bestLbl") + state.best, 160, 164, "#9fdcff", 1, 1);
+}
+var btnRetry = { x: 122, y: 140, w: 76, h: 15 }; // зона клика «Повторить?» (ниже — под 7 строками статистики)
+function fmtMS(sec) {
+  var m = Math.floor(sec / 60), s = sec % 60;
+  return m + ":" + (s < 10 ? "0" : "") + s;
+}
+function drawOver() {
+  ctx.fillStyle = "rgba(6,12,26,0.62)"; ctx.fillRect(0, 18, W, H - 18);
+  if (state.won) {
+    drawTextO(ctx, T("win"), 160, 40, "#58e07d", 2, 1);
+    drawText(ctx, T("winSub"), 160, 54, "#9fc0e8", 1, 1);
+    if (state.newRec && state.t % 0.8 < 0.5) drawTextO(ctx, T("newRec"), 160, 62, "#9fdcff", 1, 1);
+  } else {
+    drawTextO(ctx, T("over"), 160, 40, "#ff6a5e", 2, 1);
+    if (state.newRec && state.t % 0.8 < 0.5) drawTextO(ctx, T("newRec"), 160, 54, "#9fdcff", 1, 1);
+  }
+  // статистика игры
+  var acc = state.statThrows > 0 ? Math.round(state.statHits * 100 / state.statThrows) : 0; // точность, целое %
+  var rows = [
+    [T("stScore"), String(state.score), "#ffffff"],
+    [T("stSurv"), fmtMS(Math.floor(state.survT)), "#ffffff"],
+    [T("stMitt"), state.mittens + " " + T("of3"), "#ffffff"],
+    [T("stSnow"), state.statThrows + " / " + state.statHits, "#ffffff"],
+    [T("stAcc"), acc + "%", "#58e07d"],
+    [T("stFrozen"), String(state.statFrozen), "#9fdcff"],
+    [T("stTags"), String(state.statTags), "#ff9a8f"]
+  ];
+  rows.forEach(function (row, i) {
+    drawText(ctx, row[0], 98, 70 + i * 10, "#7d9cc4", 1, 1);
+    drawText(ctx, row[1], 238, 70 + i * 10, row[2], 1, 1);
+  });
+  // кнопка «Повторить?»
+  var pul = state.t % 1.2 < 0.75;
+  ctx.fillStyle = pul ? "#e0562e" : "#c2461f"; // оранжевая кнопка в цвет куртки игрока
+  ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 1;
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(btnRetry.x, btnRetry.y, btnRetry.w, btnRetry.h, 6); else ctx.rect(btnRetry.x, btnRetry.y, btnRetry.w, btnRetry.h);
+  ctx.fill(); ctx.stroke();
+  drawTextO(ctx, T("retry"), 160, btnRetry.y + 5, "#ffffff", 1, 1); // (15-5)/2 = 5 — текст ровно по вертикали кнопки
+  drawText(ctx, T("retryHint"), 160, 166, "#9fc0e8", 1, 1);
+}
+
+// ---------- спрайты мира ----------
+var treeSpr = makeSprite(TREE_ROWS, TREE_PAL, false);
+var snowSpr = makeSprite(SNOW_ROWS, SNOW_PAL, false);
+var mitOK = makeSprite(MIT_ROWS, MIT_OK, false);
+var mitLost = makeSprite(MIT_ROWS, MIT_LOST, false);
+
+// ---------- ввод ----------
+var keys = { l: 0, r: 0, u: 0, d: 0 };
+var KEYMAP = { // основной путь — физические клавиши (ev.code, не зависит от раскладки)
+  ArrowLeft: "l", KeyA: "l", ArrowRight: "r", KeyD: "r",
+  ArrowUp: "u", KeyW: "u", ArrowDown: "d", KeyS: "d"
+};
+// запасной путь — ev.key: старые браузеры без ev.code и русская раскладка (ЙЦУКЕН)
+var KEYFALLBACK = {
+  arrowleft: "l", arrowright: "r", arrowup: "u", arrowdown: "d",
+  a: "l", d: "r", w: "u", s: "d", "ф": "l", "в": "r", "ц": "u", "ы": "d",
+  enter: "enter", " ": "enter", p: "pause", "з": "pause",
+  m: "mute", "ь": "mute", r: "restart", "к": "restart"
+};
+function keyToAction(ev) {
+  if (ev.code && KEYMAP[ev.code]) return KEYMAP[ev.code];
+  var k = ev.key ? String(ev.key).toLowerCase() : "";
+  return KEYFALLBACK[k] || null;
+}
+window.addEventListener("keydown", function (ev) {
+  audioInit();
+  var m = keyToAction(ev);
+  if (state.mode === "over") { // финальный экран: рестарт только Enter (или мышкой по кнопке)
+    var isSp = ev.code === "Space" || String(ev.key) === " ";
+    if (m === "enter" && !isSp) action();
+    else if (m === "mute" || ev.code === "KeyM") {
+      muted = !muted;
+      try { localStorage.setItem("snowtag.muted", muted ? "1" : "0"); } catch (e) {}
+    }
+    ev.preventDefault();
+    return;
+  }
+  if (m && m.length === 1) { // движение
+    keys[m] = 1;
+    if (state.mode !== "play") action(); // стрелки/WASD тоже запускают игру
+    ev.preventDefault();
+    return;
+  }
+  var isSpace = ev.code === "Space" || String(ev.key) === " ";
+  if (m === "enter") {
+    if (isSpace && state.mode === "play") throwSnowball(); // пробел — бросок снежка
+    else action();
+    ev.preventDefault();
+  }
+  else if (m === "pause" || ev.code === "KeyP") {
+    if (state.mode === "play") state.paused = !state.paused;
+    ev.preventDefault();
+  }
+  else if (m === "mute" || ev.code === "KeyM") {
+    muted = !muted;
+    try { localStorage.setItem("snowtag.muted", muted ? "1" : "0"); } catch (e) {}
+    if (state.mode === "play") setBanner(muted ? T("soundOff") : T("soundOn"), "#9fc0e8", 1);
+  }
+  else if (m === "restart" || ev.code === "KeyR") { if (state.mode !== "menu") resetGame(); }
+});
+window.addEventListener("keyup", function (ev) {
+  var m = keyToAction(ev);
+  if (m && m.length === 1) keys[m] = 0;
+});
+window.addEventListener("blur", function () { // чтобы персонаж не «залипал»
+  keys.l = 0; keys.r = 0; keys.u = 0; keys.d = 0;
+});
+// фокус страницы: если клавиатура не доходит до игры — покажем подсказку
+var kbFocus = true, kbFocusT = 0;
+document.querySelectorAll("#pad button").forEach(function (b) {
+  var k = b.getAttribute("data-k");
+  function on(ev) {
+    ev.preventDefault(); audioInit();
+    if (state.mode === "over") return; // финальный экран: рестарт только Enter/мышкой
+    if (state.mode !== "play") { action(); return; }
+    if (k === "t") throwSnowball(); else keys[k] = 1;
+  }
+  function off(ev) { ev.preventDefault(); if (k !== "t") keys[k] = 0; }
+  b.addEventListener("pointerdown", on);
+  b.addEventListener("pointerup", off);
+  b.addEventListener("pointerleave", off);
+  b.addEventListener("pointercancel", off);
+});
+cvs.addEventListener("pointerdown", function (ev) {
+  ev.preventDefault();
+  var r = cvs.getBoundingClientRect(); // меряем до focus(): фокус может проскроллить страницу и сместить координаты
+  try { cvs.focus({ preventScroll: true }); } catch (e) {} // клавиатура после клика точно в игре
+  if (state.mode === "over") { // финальный экран: перезапуск только по кнопке
+    var cx = (ev.clientX - r.left) * (W / r.width), cy = (ev.clientY - r.top) * (H / r.height);
+    if (cx >= btnRetry.x && cx <= btnRetry.x + btnRetry.w && cy >= btnRetry.y && cy <= btnRetry.y + btnRetry.h) {
+      sfx.sw(); resetGame();
+    }
+    return;
+  }
+  if (state.mode === "menu") { // кнопки языка и скорости — старт игры только мимо них
+    var mx = (ev.clientX - r.left) * (W / r.width), my = (ev.clientY - r.top) * (H / r.height);
+    for (var i = 0; i < langBtns.length; i++) {
+      var lb = langBtns[i];
+      if (mx >= lb.x && mx <= lb.x + lb.w && my >= lb.y && my <= lb.y + lb.h) {
+        if (state.lang !== lb.v) {
+          state.lang = lb.v;
+          try { localStorage.setItem("snowtag.lang", lb.v); } catch (eL) {}
+          applyLang();
+        }
+        sfx.sw(); return;
+      }
+    }
+    for (var j = 0; j < speedBtns.length; j++) {
+      var sb = speedBtns[j];
+      if (mx >= sb.x && mx <= sb.x + sb.w && my >= sb.y && my <= sb.y + sb.h) {
+        state.speed = sb.v;
+        try { localStorage.setItem("snowtag.speed", String(sb.v)); } catch (eS) {}
+        sfx.sw(); return;
+      }
+    }
+    action();
+    return;
+  }
+  action();
+});
+
+// ---------- главный цикл ----------
+var last = 0;
+function frame(ts) {
+  requestAnimationFrame(frame);
+  var dt = Math.min(0.05, (ts - last) / 1000 || 0.016);
+  last = ts;
+  update(dt * (state.speed || 1)); // единый масштаб времени: 0.5x / 1x / 2x
+  render();
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
