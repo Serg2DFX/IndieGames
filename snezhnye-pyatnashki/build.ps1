@@ -73,7 +73,7 @@
   только для своего процесса: powershell -ExecutionPolicy Bypass -File build.ps1).
   Файл намеренно сохранён в UTF-8 с BOM: Windows PowerShell 5.1 без BOM читает
   его как ANSI и спотыкается о кириллицу в комментариях и сообщениях.
-  Артефакты сборки (.build) в git не попадают — см. .gitignore.
+  Папку .build в git класть не нужно: там только производные файлы.
 
 .LINK
   https://github.com/Serg2DFX/snezhnye-pyatnashki
@@ -381,7 +381,8 @@ function Get-CssNodes {
             if ($i -lt $n) { $i++ }
             $start = $i
             $kind = 'rule'
-            if ($prelude.TrimStart().StartsWith('@')) { $kind = 'at' }
+            # комментарий перед правилом не должен сбивать определение типа
+            if (([regex]::Replace($prelude, '(?s)/\*.*?\*/', ' ')).TrimStart().StartsWith('@')) { $kind = 'at' }
             [void]$list.Add([pscustomobject]@{ Kind = $kind; Prelude = $prelude; Body = $body })
             continue
         }
@@ -505,7 +506,8 @@ function Convert-CssForEmbed {
 
         if ($node.Kind -eq 'at') {
             $pre = $node.Prelude.Trim()
-            $name = ([regex]::Match($pre, '^@([\w-]+)')).Groups[1].Value.ToLowerInvariant()
+            $atName = ([regex]::Replace($pre, '(?s)/\*.*?\*/', ' ')).Trim()
+            $name = ([regex]::Match($atName, '^@([\w-]+)')).Groups[1].Value.ToLowerInvariant()
             if (@('media', 'supports', 'container', 'document', 'layer') -contains $name) {
                 [void]$sb.AppendLine($pad + $pre + ' {')
                 [void]$sb.Append((Convert-CssForEmbed -Css $node.Body -Root $Root -IdMap $IdMap -Indent ($Indent + 2)))
@@ -566,7 +568,8 @@ function Test-CssScoped {
     $bad = @()
     foreach ($node in (Get-CssNodes $Css)) {
         if ($node.Kind -eq 'at') {
-            $name = ([regex]::Match($node.Prelude.Trim(), '^@([\w-]+)')).Groups[1].Value.ToLowerInvariant()
+            $atName = ([regex]::Replace($node.Prelude, '(?s)/\*.*?\*/', ' ')).Trim()
+            $name = ([regex]::Match($atName, '^@([\w-]+)')).Groups[1].Value.ToLowerInvariant()
             if (@('media', 'supports', 'container', 'document', 'layer') -contains $name) {
                 $bad += (Test-CssScoped -Css $node.Body -Roots $Roots)
             }
@@ -993,6 +996,7 @@ if (-not $NoCard) {
 .sp-card {
   position: relative; display: block; box-sizing: border-box;
   max-width: 1000px; margin: 24px auto; padding: clamp(16px, 3.2vw, 30px);
+  container-type: inline-size; container-name: spcard;
   border: 1px solid #24406b; border-radius: 20px; isolation: isolate;
   background: radial-gradient(700px 320px at 88% -30%, #1c3355, transparent 70%),
               linear-gradient(160deg, #16283f 0%, #0b1729 58%, #071021 100%);
@@ -1008,7 +1012,6 @@ if (-not $NoCard) {
 .sp-card__body { display: flex; flex-wrap: wrap; align-items: center; gap: clamp(16px, 3vw, 30px); }
 .sp-card__text { flex: 1 1 360px; min-width: 250px; }
 .sp-card__media { flex: 0 1 440px; min-width: 260px; }
-.sp-card__kicker { display: inline-block; margin-bottom: 10px; font-size: 11.5px; font-weight: 700; letter-spacing: .16em; text-transform: uppercase; color: #7d9cc4; }
 .sp-card__title { margin-bottom: 6px; font-size: clamp(24px, 4.4vw, 34px); font-weight: 800; line-height: 1.12; letter-spacing: .01em; color: #dfe9f8; }
 .sp-card__flake { color: #6fa5ff; }
 .sp-card__sub { margin-bottom: 14px; font-size: clamp(14px, 2.4vw, 16.5px); color: #8fb0d8; }
@@ -1042,6 +1045,12 @@ if (-not $NoCard) {
 .sp-card__gh:focus-visible { outline: 2px solid #ffd23f; outline-offset: 3px; }
 .sp-card__src { margin-top: 14px; font-size: 12.5px; color: #7d9cc4; }
 .sp-card__src a { color: #9fdcff; text-decoration: underline; text-underline-offset: 2px; }
+/* колонки складываются по ширине контейнера, а не окна — карточка живёт в любой колонке */
+@container spcard (max-width: 620px) {
+  .sp-card__body { gap: 20px; }
+  .sp-card__media { order: -1; flex-basis: 100%; }
+  .sp-card__text { flex-basis: 100%; }
+}
 @media (max-width: 640px) { .sp-card__media { order: -1; flex-basis: 100%; } }
 @media (prefers-reduced-motion: no-preference) { .sp-card__play { animation: sp-card-pulse 2.8s ease-in-out infinite; } }
 @keyframes sp-card-pulse {
@@ -1053,7 +1062,6 @@ if (-not $NoCard) {
     $CardHtmlRu = @'
   <div class="sp-card__body">
     <div class="sp-card__text">
-      <p class="sp-card__kicker">мини-игра на ваш сайт</p>
       <h2 class="sp-card__title">Снежные пятнашки <span class="sp-card__flake">❄</span></h2>
       <p class="sp-card__sub">Зимние пиксельные салки в духе старых приставок — в одном HTML-файле</p>
       <p class="sp-card__lead">Ты начинаешь водящим: догони одного из трёх ребят, и водить станет он. Продержись <b>5 минут</b> — победа. Потеряешь все три варежки — игра окончена.</p>
@@ -1086,7 +1094,6 @@ __IMGHTML__
     $CardHtmlEn = @'
   <div class="sp-card__body">
     <div class="sp-card__text">
-      <p class="sp-card__kicker">a mini game for your site</p>
       <h2 class="sp-card__title">Snow Tag <span class="sp-card__flake">❄</span></h2>
       <p class="sp-card__sub">Winter pixel-art tag in the spirit of classic consoles — in one HTML file</p>
       <p class="sp-card__lead">You start as the chaser: catch one of three kids, and they take over. Survive <b>5 minutes</b> to win; lose all three mittens and it is game over.</p>
@@ -1287,7 +1294,7 @@ if (-not $NoCard -and -not $NoExample -and (Test-Path -LiteralPath $cardPath)) {
   <h2>1. Карточка на светлой странице</h2>
 __CARD__
 
-  <h2>2. Та же карточка в узкой колонке (640px и меньше — колонки складываются)</h2>
+  <h2>2. Та же карточка в узкой колонке — складывается сама, по ширине контейнера</h2>
   <div class="narrow">
 __CARD2__
   </div>
